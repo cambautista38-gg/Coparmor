@@ -8,6 +8,7 @@
 #include <android/log.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <unordered_map>
 
 #define TAG "CopArmor"
 static int g_logLines = 0;
@@ -29,9 +30,9 @@ MYMOD(net.copamor.gtasa, CopArmor, 1.0, user)
 
 // ---------------- Ajustes (cambialos y recompila) ----------------
 // Probabilidad de que un policia nuevo salga con chaleco, segun estrellas 0..6
-static const float CHANCE[7] = { 0.00f, 0.25f, 0.50f, 0.75f, 0.90f, 1.00f, 1.00f };
+static const float CHANCE[7] = { 0.00f, 0.25f, 0.50f, 0.75f, 1.00f, 1.00f, 1.00f };
 // Armadura que recibe segun estrellas 0..6 (1 y 2 estrellas = 50, no completa)
-static const float ARMOUR[7] = { 0.f, 50.f, 50.f, 75.f, 100.f, 100.f, 100.f };
+static const float ARMOUR[7] = { 0.f, 50.f, 50.f, 100.f, 150.f, 200.f, 300.f };
 // Tipos de policia afectados: 0..5 (ciudad, moto, sheriff, SWAT, SWAT, FBI). 6 = ejercito (no).
 static const int MAX_COP_TYPE = 5;
 static const unsigned ICON_MS = 1600;   // cuanto dura el icono en pantalla
@@ -61,6 +62,22 @@ static CalcScreen_t       CalcScreen = nullptr;
 static uintptr_t          copVtbl = 0;
 static void* Sym(const char* n) { return (void*)aml->GetSym(hGTASA, n); }
 
+struct BreakEvt { CVec3 pos; uint32_t t0; bool active; };
+static BreakEvt evts[8];
+static int evtNext = 0;
+static std::unordered_map<void*, float> armMap;   // armadura anterior de cada policia
+static void PushBreak(void* ped)
+{
+    char* m = *(char**)((char*)ped + OFF_PED_MATRIX);
+    const float* p = m ? (const float*)(m + 0x30) : (const float*)((char*)ped + 0x8);
+    BreakEvt& e = evts[evtNext++ & 7];
+    e.pos = { p[0], p[1], p[2] + 1.35f };
+    e.t0 = *(volatile uint32_t*)(pGTASA + RVA_TIMER_MS);
+    e.active = true;
+    ++dbgBreaks;
+    LOGI("chaleco roto en %.1f %.1f %.1f", e.pos.x, e.pos.y, e.pos.z);
+}
+
 // ---------- Hook 1: constructor de CCopPed ----------
 static void* (*CCopPed_ctor)(void* self, int copType) = nullptr;
 static void* CCopPed_ctor_hook(void* self, int copType)
@@ -78,14 +95,24 @@ static void* CCopPed_ctor_hook(void* self, int copType)
             LOGI("cop creado tipo=%d estrellas=%d chaleco=%d armour=%.0f", copType, lvl, give ? 1 : 0, *(float*)((char*)self + OFF_PED_ARMOUR));
         } else LOGI("cop creado tipo=%d pero FindPlayerWanted=null", copType);
     }
+    armMap[self] = *(float*)((char*)self + OFF_PED_ARMOUR);
     return r;
 }
 
-// ---------- Hook 2: dano contra la armadura -> detectar que se rompio ----------
-struct BreakEvt { CVec3 pos; uint32_t t0; bool active; };
-static BreakEvt evts[8];
-static int evtNext = 0;
+// ---------- Hook 1b: ProcessControl de CCopPed (detecta que el chaleco llego a 0) ----------
+static void (*CCopPed_PC)(void*) = nullptr;
+static void CCopPed_PC_hook(void* self)
+{
+    CCopPed_PC(self);
+    float cur = *(float*)((char*)self + OFF_PED_ARMOUR);
+    auto it = armMap.find(self);
+    if (it != armMap.end()) {
+        if (it->second > 0.f && cur <= 0.f) PushBreak(self);
+        it->second = cur;
+    }
+}
 
+// ---------- Hook 2: dano contra la armadura -> detectar que se rompio ----------
 static void (*AccountForPedArmour)(void* calc, void* ped, void* resp) = nullptr;
 static void AccountForPedArmour_hook(void* calc, void* ped, void* resp)
 {
@@ -93,14 +120,8 @@ static void AccountForPedArmour_hook(void* calc, void* ped, void* resp)
     AccountForPedArmour(calc, ped, resp);
     float after = *(float*)((char*)ped + OFF_PED_ARMOUR);
     if (before > 0.f && after <= 0.f && *(uintptr_t*)ped == copVtbl) {
-        char* m = *(char**)((char*)ped + OFF_PED_MATRIX);
-        const float* p = m ? (const float*)(m + 0x30) : (const float*)((char*)ped + 0x8);
-        BreakEvt& e = evts[evtNext++ & 7];
-        e.pos = { p[0], p[1], p[2] + 1.35f };
-        e.t0 = *(volatile uint32_t*)(pGTASA + RVA_TIMER_MS);
-        e.active = true;
-        ++dbgBreaks;
-        LOGI("chaleco roto en %.1f %.1f %.1f", e.pos.x, e.pos.y, e.pos.z);
+        auto it = armMap.find(ped);
+        if (it != armMap.end() && it->second > 0.f) { it->second = 0.f; PushBreak(ped); }
     }
 }
 
@@ -212,10 +233,12 @@ extern "C" void OnModLoad()
     void* sCtor = Sym("_ZN7CCopPedC2E8eCopType");
     void* sArm  = Sym("_ZN28CPedDamageResponseCalculator19AccountForPedArmourEP4CPedR18CPedDamageResponse");
     void* sHud  = Sym("_ZN4CHud4DrawEv");
+    void* sPC   = Sym("_ZN7CCopPed14ProcessControlEv");
     LOGI("syms: ctor=%p armour=%p hud=%p vtbl=%p wanted=%p rect=%p", sCtor, sArm, sHud, vt, (void*)FindPlayerWanted, (void*)DrawRect);
 
     if (sCtor && FindPlayerWanted) aml->Hook(sCtor, (void*)CCopPed_ctor_hook, (void**)&CCopPed_ctor);
     if (sArm && copVtbl)           aml->Hook(sArm,  (void*)AccountForPedArmour_hook, (void**)&AccountForPedArmour);
+    if (sPC)                       aml->Hook(sPC,   (void*)CCopPed_PC_hook, (void**)&CCopPed_PC);
     if (sHud && DrawRect)          aml->Hook(sHud,  (void*)CHud_Draw_hook, (void**)&CHud_Draw);
     LOGI("CopArmor cargado");
 }
