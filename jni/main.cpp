@@ -6,9 +6,24 @@
 #include <time.h>
 #include <dlfcn.h>
 #include <android/log.h>
+#include <stdio.h>
+#include <stdarg.h>
 
 #define TAG "CopArmor"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+static int g_logLines = 0;
+static void LOGI(const char* fmt, ...)
+{
+    char buf[512]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+    __android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
+    if (g_logLines < 300) {
+        const char* paths[2] = { "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/CopArmor.log",
+                                 "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/CopArmor.log" };
+        for (int i = 0; i < 2; ++i) { FILE* f = fopen(paths[i], "a"); if (f) { fprintf(f, "%s\n", buf); fclose(f); ++g_logLines; break; } }
+    }
+}
+// Cuadritos de depuracion en pantalla (1 = activados, 0 = apagados)
+static const int DEBUG_HUD = 1;
+static int dbgCtorCalls = 0, dbgArmored = 0, dbgLastLvl = -1, dbgBreaks = 0;
 
 MYMOD(net.copamor.gtasa, CopArmor, 1.0, user)
 
@@ -51,14 +66,17 @@ static void* (*CCopPed_ctor)(void* self, int copType) = nullptr;
 static void* CCopPed_ctor_hook(void* self, int copType)
 {
     void* r = CCopPed_ctor(self, copType);
+    ++dbgCtorCalls;
     if (copType >= 0 && copType <= MAX_COP_TYPE && FindPlayerWanted) {
         void* w = FindPlayerWanted(-1);
         if (w) {
             int lvl = *(int*)((char*)w + OFF_WANTED_LEVEL);
+            dbgLastLvl = lvl;
             if (lvl < 0) lvl = 0; if (lvl > 6) lvl = 6;
-            if (CHANCE[lvl] > 0.f && (rand() % 1000) < (int)(CHANCE[lvl] * 1000.f))
-                *(float*)((char*)self + OFF_PED_ARMOUR) = ARMOUR[lvl];
-        }
+            bool give = CHANCE[lvl] > 0.f && (rand() % 1000) < (int)(CHANCE[lvl] * 1000.f);
+            if (give) { *(float*)((char*)self + OFF_PED_ARMOUR) = ARMOUR[lvl]; ++dbgArmored; }
+            LOGI("cop creado tipo=%d estrellas=%d chaleco=%d armour=%.0f", copType, lvl, give ? 1 : 0, *(float*)((char*)self + OFF_PED_ARMOUR));
+        } else LOGI("cop creado tipo=%d pero FindPlayerWanted=null", copType);
     }
     return r;
 }
@@ -81,6 +99,8 @@ static void AccountForPedArmour_hook(void* calc, void* ped, void* resp)
         e.pos = { p[0], p[1], p[2] + 1.35f };
         e.t0 = *(volatile uint32_t*)(pGTASA + RVA_TIMER_MS);
         e.active = true;
+        ++dbgBreaks;
+        LOGI("chaleco roto en %.1f %.1f %.1f", e.pos.x, e.pos.y, e.pos.z);
     }
 }
 
@@ -146,7 +166,21 @@ static void (*CHud_Draw)() = nullptr;
 static void CHud_Draw_hook()
 {
     CHud_Draw();
-    if (!DrawRect || !CalcScreen) return;
+    if (!DrawRect) return;
+    if (DEBUG_HUD) {
+        // fila arriba al centro: verde=mod vivo | amarillos=estrellas leidas | rojos=polis con chaleco | blancos=polis creados | azules=chalecos rotos
+        float x = 450.f, y = 10.f, c = 22.f;
+        CRGBA green = {0,255,0,255}, yel = {255,220,0,255}, red = {255,40,40,255}, wht = {255,255,255,255}, blu = {60,140,255,255};
+        CRect r = { x, y + c, x + c, y }; DrawRect(r, green); x += c * 2;
+        int lv = 0;
+        if (FindPlayerWanted) { void* w = FindPlayerWanted(-1); if (w) lv = *(int*)((char*)w + OFF_WANTED_LEVEL); }
+        if (lv < 0 || lv > 6) lv = 7;
+        for (int i = 0; i < lv; ++i) { CRect q = { x, y + c, x + c, y }; DrawRect(q, yel); x += c * 1.5f; }
+        x += c; for (int i = 0; i < dbgArmored && i < 12; ++i) { CRect q = { x, y + c, x + c, y }; DrawRect(q, red); x += c * 1.5f; }
+        x += c; for (int i = 0; i < dbgCtorCalls && i < 12; ++i) { CRect q = { x, y + c, x + c, y }; DrawRect(q, wht); x += c * 1.5f; }
+        x += c; for (int i = 0; i < dbgBreaks && i < 12; ++i) { CRect q = { x, y + c, x + c, y }; DrawRect(q, blu); x += c * 1.5f; }
+    }
+    if (!CalcScreen) return;
     uint32_t now = *(volatile uint32_t*)(pGTASA + RVA_TIMER_MS);
     for (int k = 0; k < 8; ++k) {
         BreakEvt& e = evts[k];
