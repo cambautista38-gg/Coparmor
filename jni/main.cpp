@@ -44,6 +44,7 @@ static FindPlayerWanted_t FindPlayerWanted = nullptr;
 static DrawRect_t         DrawRect = nullptr;
 static CalcScreen_t       CalcScreen = nullptr;
 static uintptr_t          copVtbl = 0;
+static void* Sym(const char* n) { return (void*)aml->GetSym(hGTASA, n); }
 
 // ---------- Hook 1: constructor de CCopPed ----------
 static void* (*CCopPed_ctor)(void* self, int copType) = nullptr;
@@ -168,15 +169,15 @@ extern "C" void OnModLoad()
     hGTASA = aml->GetLibHandle("libGTASA.so");
     if (!pGTASA || !hGTASA) { LOGI("libGTASA no encontrada"); return; }
 
-    FindPlayerWanted = (FindPlayerWanted_t)aml->GetSym(hGTASA, "_Z16FindPlayerWantedi");
-    DrawRect         = (DrawRect_t)aml->GetSym(hGTASA, "_ZN9CSprite2d8DrawRectERK5CRectRK5CRGBA");
+    FindPlayerWanted = (FindPlayerWanted_t)Sym("_Z16FindPlayerWantedi");
+    DrawRect         = (DrawRect_t)Sym("_ZN9CSprite2d8DrawRectERK5CRectRK5CRGBA");
     CalcScreen       = (CalcScreen_t)(pGTASA + RVA_CALCSCREEN);
-    void* vt         = aml->GetSym(hGTASA, "_ZTV7CCopPed");
+    void* vt         = Sym("_ZTV7CCopPed");
     copVtbl          = vt ? (uintptr_t)vt + 16 : 0;
 
-    void* sCtor = aml->GetSym(hGTASA, "_ZN7CCopPedC2E8eCopType");
-    void* sArm  = aml->GetSym(hGTASA, "_ZN28CPedDamageResponseCalculator19AccountForPedArmourEP4CPedR18CPedDamageResponse");
-    void* sHud  = aml->GetSym(hGTASA, "_ZN4CHud4DrawEv");
+    void* sCtor = Sym("_ZN7CCopPedC2E8eCopType");
+    void* sArm  = Sym("_ZN28CPedDamageResponseCalculator19AccountForPedArmourEP4CPedR18CPedDamageResponse");
+    void* sHud  = Sym("_ZN4CHud4DrawEv");
     LOGI("syms: ctor=%p armour=%p hud=%p vtbl=%p wanted=%p rect=%p", sCtor, sArm, sHud, vt, (void*)FindPlayerWanted, (void*)DrawRect);
 
     if (sCtor && FindPlayerWanted) aml->Hook(sCtor, (void*)CCopPed_ctor_hook, (void**)&CCopPed_ctor);
