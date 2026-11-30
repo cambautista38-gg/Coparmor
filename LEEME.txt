@@ -1,0 +1,17 @@
+CopArmor 64 - chalecos para policias/SWAT/FBI (GTA SA Android 2.10 arm64 + AML)
+
+COMO COMPILARLO (gratis, en GitHub):
+1. Crea un repositorio nuevo en github.com y sube TODO el contenido de esta carpeta
+   (incluida la carpeta oculta .github).
+2. Abre la pestana "Actions" -> "Build CopArmor" -> "Run workflow" (o se ejecuta solo al subir).
+3. Cuando termine (check verde), entra a la ejecucion y baja el artefacto "libCopArmor_64" (zip).
+4. Saca libCopArmor_64.so y ponlo en la carpeta mods junto a tus otros .so de AML.
+
+QUE HACE:
+- Estrellas -> probabilidad de que un policia nuevo tenga chaleco / cantidad de armadura:
+  1* 25% (50)   2* 50% (50)   3* 75% (75)   4* 90% (100)   5* y 6* 100% (100)
+- Al romperse el chaleco aparece un icono azul de chaleco con grieta sobre el policia.
+- Los numeros estan al inicio de jni/main.cpp (CHANCE y ARMOUR) por si quieres cambiarlos.
+
+SI FALLA: mandame el error de la pestana Actions (si no compila) o el log (si el juego se cierra).
+Hecho solo para la libGTASA.so 64 bit v2.10 que mandaste (direcciones fijas).
